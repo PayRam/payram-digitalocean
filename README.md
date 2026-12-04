@@ -6,6 +6,78 @@ self-hosted crypto payment gateway.
 Packer template + provisioning scripts that build a DO Droplet snapshot which,
 on first boot, runs `payramapp/payram:latest`.
 
+## Where the secrets live and what to back up
+
+| Path (on the droplet) | What it is | Mode |
+|---|---|---|
+| `/root/payram/keys/` | The install key (`install.key`) and, from the same release on, the wallet key and the database and Redis passwords. The container creates and owns the files in it. | folder `0750` root |
+| `/root/payram/keys/install.key` | Opens every secret stored in the database. First boot writes it once. | `0400` root |
+| `/etc/payram/payram.env` | The container's settings. Root-only and outside `/root/payram`, so the container cannot read or change it. | `0600` root |
+| `/root/payram/db/postgres/` | The embedded database. | |
+
+The install key is never put on a `docker run` command line, so it does not
+show in `ps`, `docker inspect` or the journal, and no login banner prints a
+secret. The embedded database's password is made and kept by the container
+itself (`keys/db.password`); the droplet does not generate one.
+
+**Back up the keys folder together with the database, and keep both off the
+droplet.** The database is unreadable without the install key, and the key
+alone is useless without the database:
+
+```bash
+docker exec -u postgres payram-mainnet pg_dump payram > payram-backup.sql
+(umask 077; tar -czf payram-keys.tgz -C /root/payram keys)
+```
+
+Optional settings go in `/etc/payram/payram.env` (a commented list is in the
+file), then `systemctl restart payram`. These are passed to the container only
+when set: `PAYRAM_API_LISTEN`, `PAYRAM_ALLOW_PRIVATE_WEBHOOK_TARGETS`,
+`PAYRAM_GEO_LOOKUP_URL`.
+
+Only ports 22 and 80 are open. The database (5432) is never published, and the
+API (8080) listens on loopback inside the container.
+
+## Upgrading an existing droplet to v3.13
+
+Droplets do not pull new images by themselves. Before you start, copy
+`/root/payram/payram.env` (it holds your install key until step 1 moves it) and
+a database dump somewhere off the droplet. Then, as root:
+
+1. **Pull and restart.**
+
+   ```bash
+   docker pull payramapp/payram:latest && systemctl restart payram
+   ```
+
+   On this first start the container moves the install key into
+   `/root/payram/keys/install.key`, gives the embedded database its own random
+   password, and binds the API to loopback. Check with `ls -l /root/payram/keys`
+   (you should see `install.key`). The key was still passed in the old way for
+   this one start.
+
+2. **Stop passing the key from the service file.** This takes the key out of
+   `ps`, `docker inspect` and the old env file inside `/root/payram`. It
+   installs the new service file and helpers; on the next start the droplet
+   moves `payram.env` to `/etc/payram/` (mode 0600), keeps only the settings
+   that apply, and drops `AES_KEY` once the container has saved the key.
+
+   ```bash
+   base=https://raw.githubusercontent.com/PayRam/payram-digitalocean/main/files
+   for f in usr/local/bin/payram-provision-secrets usr/local/bin/payram-wait-for-db usr/local/bin/payram-use-external-db; do
+     curl -fsSL "$base/$f" -o "/$f" && chmod 0755 "/$f"
+   done
+   curl -fsSL "$base/etc/systemd/system/payram.service" -o /etc/systemd/system/payram.service
+   systemctl daemon-reload && systemctl restart payram
+   ```
+
+3. **Back up the keys folder** as in the section above.
+
+Going back below v3.13 is not covered here: run
+`docker exec payram-mainnet /payram prepare-rollback` first, put the key back
+into the environment with
+`printf 'AES_KEY=%s\n' "$(cat /root/payram/keys/install.key)" >> /etc/payram/payram.env`,
+and start the older image.
+
 ## Close the database port on droplets created before this fix
 
 Droplets built from earlier snapshots publish the embedded Postgres on
