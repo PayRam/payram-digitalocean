@@ -9,6 +9,8 @@ mkdir -p /root/payram/db/postgres
 echo "[payram-build] Configuring UFW firewall..."
 ufw default deny incoming
 ufw default allow outgoing
+# Only SSH and the web UI. Never 5432 (database) or 8080 (API, loopback inside
+# the container): the unit publishes port 80 only.
 ufw allow 22/tcp
 ufw allow 80/tcp
 ufw --force enable
@@ -23,6 +25,7 @@ chmod +x /usr/local/bin/payram-use-external-db
 chmod +x /usr/local/bin/payram-status
 chmod +x /usr/local/bin/payram-logs
 chmod +x /usr/local/bin/payram-wait-for-db
+chmod +x /usr/local/bin/payram-provision-secrets
 chmod +x /opt/payram/welcome.sh
 chmod +x /var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh
 chmod +x /etc/update-motd.d/99-image-readme

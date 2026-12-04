@@ -12,7 +12,8 @@ if command -v docker >/dev/null 2>&1; then
 fi
 
 # --- Wipe build-time Payram state so user droplets generate fresh secrets.
-rm -rf /root/payram/payram.env
+# The install key, DB password and env file must never ship in a snapshot.
+rm -rf /root/payram/payram.env /root/payram/keys /etc/payram
 rm -rf /root/payram/db/postgres/*
 rm -rf /root/payram/log/supervisord/*
 # Recreate empty data dirs (first-boot script also does this, belt-and-suspenders).
