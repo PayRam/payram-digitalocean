@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# Pins how the droplet handles secrets (v3.13 security plan F1, F10, W7):
+#   - the install key is a root-only file, never in `docker run` argv, the journal or a banner
+#   - the container environment is /etc/payram/payram.env (0600), outside the bind mount
+#   - droplets that still carry the old env file keep working and are migrated once
+#   - port 5432 and 8080 are never published or opened
+#
+# Runs the real scripts against temporary directories (PAYRAM_DATA_DIR,
+# PAYRAM_CONFIG_DIR) with stubbed docker/systemctl/Postgres tools. Needs no
+# root, no Docker and no network. Usage: tests/droplet-secrets.test.sh
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="$REPO/files/usr/local/bin"
+UNIT="$REPO/files/etc/systemd/system/payram.service"
+PROVISION="$BIN/payram-provision-secrets"
+
+SECRET_KEY="aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999"
+SECRET_DB_PASSWORD='S3cret|pa&ss\word'
+
+PASS=0
+FAIL=0
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+ok()   { PASS=$((PASS + 1)); echo "ok   - $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "FAIL - $1"; }
+check() { # check DESCRIPTION COMMAND...
+  local description="$1"; shift
+  if "$@" >/dev/null 2>&1; then ok "$description"; else fail "$description"; fi
+}
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+has_line() { grep -qxF -- "$2" "$1"; }
+lacks_text() { ! grep -qF -- "$2" "$1"; }
+mode_is() { [ "$(mode_of "$1")" = "$2" ]; }
+
+# A fresh droplet-shaped sandbox: $DATA_DIR (the bind mount) and $CONFIG_DIR (/etc/payram).
+new_sandbox() {
+  SANDBOX="$(mktemp -d "$WORK/sandbox.XXXXXX")"
+  export PAYRAM_DATA_DIR="$SANDBOX/root-payram" PAYRAM_CONFIG_DIR="$SANDBOX/etc-payram"
+  mkdir -p "$PAYRAM_DATA_DIR/db/postgres" "$PAYRAM_DATA_DIR/log/supervisord"
+}
+run_provision() { "$PROVISION" "$@" >"$SANDBOX/out" 2>&1; }
+
+# Stubs on PATH; each records what it was called with.
+STUBS="$WORK/stubs"
+mkdir -p "$STUBS"
+cat > "$STUBS/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$STUB_LOG_DIR/docker.argv"
+EOF
+cat > "$STUBS/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG_DIR/systemctl.argv"
+case "$1" in is-active) echo active ;; esac
+EOF
+cat > "$STUBS/pg_isready" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$STUB_LOG_DIR/pg_isready.argv"
+EOF
+cat > "$STUBS/curl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$STUBS"/*
+export PATH="$STUBS:$BIN:$PATH"
+export STUB_LOG_DIR="$WORK/stub-logs"
+mkdir -p "$STUB_LOG_DIR"
+
+echo "# Static: the unit, image scripts and ufw rules"
+
+check "unit does not pass AES_KEY"                    lacks_text "$UNIT" "AES_KEY"
+# shellcheck disable=SC2016  # the literal text ${ is what we search for
+check "unit has no \${VAR} expansion (nothing secret lands in ps argv)" lacks_text "$UNIT" '${'
+check "unit has no EnvironmentFile (that file is read by systemd into argv)" lacks_text "$UNIT" "EnvironmentFile"
+check "unit reads the container env from /etc/payram/payram.env"       grep -q -- "--env-file /etc/payram/payram.env" "$UNIT"
+check "unit does not reference the old env file in the bind mount"      lacks_text "$UNIT" "/root/payram/payram.env"
+check "unit publishes port 80 only"                   test "$(grep -c -- '--publish' "$UNIT")" = 1
+check "unit does not publish 5432"                    lacks_text "$UNIT" "5432"
+check "unit does not publish 8080"                    lacks_text "$UNIT" "8080"
+provision_line="$(grep -n 'payram-provision-secrets' "$UNIT" | head -1 | cut -d: -f1)"
+wait_line="$(grep -n 'payram-wait-for-db' "$UNIT" | head -1 | cut -d: -f1)"
+check "unit provisions secrets before it waits for the DB and before docker run" \
+  test -n "$provision_line" -a "$provision_line" -lt "${wait_line:-0}"
+check "ufw opens only 22 and 80" \
+  test "$(grep -E '^ufw allow ' "$REPO/scripts/payram-prep.sh" | tr -d '\n')" = "ufw allow 22/tcpufw allow 80/tcp"
+check "snapshot cleanup wipes the keys folder and /etc/payram" \
+  grep -q 'rm -rf /root/payram/payram.env /root/payram/keys /etc/payram' "$REPO/scripts/cleanup.sh"
+check "payram-prep makes the secrets helper executable"  grep -q 'chmod +x /usr/local/bin/payram-provision-secrets' "$REPO/scripts/payram-prep.sh"
+
+# No script may execute the env file (a container can write the old one).
+sources_env=0
+for f in "$REPO"/files/usr/local/bin/* "$REPO"/files/opt/payram/welcome.sh "$REPO"/files/etc/update-motd.d/* \
+         "$REPO"/files/var/lib/cloud/scripts/per-instance/* "$REPO"/scripts/*.sh; do
+  if grep -Eq '^[[:space:]]*(source|\.)[[:space:]]+"?\$\{?ENV_FILE' "$f"; then sources_env=1; echo "     sources the env file: $f"; fi
+done
+check "no script sources the env file" test "$sources_env" = 0
+
+for f in "$REPO"/files/usr/local/bin/* "$REPO"/files/opt/payram/welcome.sh "$REPO"/files/etc/update-motd.d/* \
+         "$REPO"/files/var/lib/cloud/scripts/per-instance/* "$REPO"/scripts/*.sh "$0"; do
+  check "syntax: ${f#"$REPO"/}" bash -n "$f"
+done
+if command -v shellcheck >/dev/null 2>&1; then
+  check "shellcheck is clean" shellcheck -x "$PROVISION" "$BIN/payram-wait-for-db" "$BIN/payram-use-external-db" \
+    "$REPO/files/opt/payram/welcome.sh" "$REPO/files/etc/update-motd.d/99-image-readme" \
+    "$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh" "$REPO"/scripts/*.sh
+else
+  echo "skip - shellcheck is not installed"
+fi
+
+echo "# New droplet: first boot creates the key once"
+
+new_sandbox
+check "--create succeeds on a new droplet"            run_provision --create
+KEY_FILE="$PAYRAM_DATA_DIR/keys/install.key"
+ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+check "install.key exists with 64 hex characters"     bash -c "[ \"\$(wc -c < '$KEY_FILE')\" -eq 64 ] && grep -Eq '^[0-9a-f]{64}\$' '$KEY_FILE'"
+check "install.key is mode 0400"                      mode_is "$KEY_FILE" 400
+check "keys folder is mode 0750"                      mode_is "$PAYRAM_DATA_DIR/keys" 750
+check "/etc/payram is mode 0700"                      mode_is "$PAYRAM_CONFIG_DIR" 700
+check "payram.env is mode 0600"                       mode_is "$ENV_FILE" 600
+check "no env file inside the bind mount"             test ! -e "$PAYRAM_DATA_DIR/payram.env"
+check "env file carries no AES_KEY"                   lacks_text "$ENV_FILE" "AES_KEY"
+check "env file carries no POSTGRES_PASSWORD (embedded DB, none needed)" lacks_text "$ENV_FILE" "POSTGRES_PASSWORD"
+check "output never shows the key"                    bash -c "! grep -qF \"\$(cat '$KEY_FILE')\" '$SANDBOX/out'"
+check "no stray temp files left in the keys folder"   test "$(find "$PAYRAM_DATA_DIR/keys" -name '.install.key.*' | wc -l | tr -d ' ')" = 0
+FIRST_KEY="$(cat "$KEY_FILE")"
+check "a later start (no --create) succeeds"          run_provision
+check "a later start keeps the same key"              test "$(cat "$KEY_FILE")" = "$FIRST_KEY"
+check "env file stays free of AES_KEY after the later start" lacks_text "$ENV_FILE" "AES_KEY"
+
+echo "# Never invent a key"
+
+new_sandbox
+check "a start without a key and without --create fails" bash -c "! '$PROVISION' >/dev/null 2>&1"
+check "…and made no key"                              test ! -e "$PAYRAM_DATA_DIR/keys/install.key"
+touch "$PAYRAM_DATA_DIR/db/postgres/PG_VERSION"
+check "--create refuses when a database already exists" bash -c "! '$PROVISION' --create >/dev/null 2>&1"
+check "…and made no key"                              test ! -e "$PAYRAM_DATA_DIR/keys/install.key"
+
+echo "# Existing droplet: the old env file is read once, then gone"
+
+write_legacy_env() { # write_legacy_env HOST
+  cat > "$PAYRAM_DATA_DIR/payram.env" <<EOF
+# Payram environment — generated on first boot.
+AES_KEY=$SECRET_KEY
+POSTGRES_HOST=$1
+POSTGRES_PORT=5432
+POSTGRES_DATABASE=payram
+POSTGRES_USERNAME=payram
+POSTGRES_PASSWORD=$SECRET_DB_PASSWORD
+POSTGRES_SSLMODE=prefer
+PAYRAM_API_LISTEN=0.0.0.0
+PAYRAM_ALLOW_PRIVATE_WEBHOOK_TARGETS=true
+PAYRAM_GEO_LOOKUP_URL=https://geo.example.test/lookup
+\$(touch $SANDBOX/pwned)
+EVIL_SETTING=1
+EOF
+}
+
+new_sandbox
+write_legacy_env localhost
+touch "$PAYRAM_DATA_DIR/db/postgres/PG_VERSION"
+KEY_FILE="$PAYRAM_DATA_DIR/keys/install.key"; ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+check "migration succeeds"                            run_provision
+check "install.key holds the old key"                 test "$(cat "$KEY_FILE")" = "$SECRET_KEY"
+check "install.key is mode 0400"                      mode_is "$KEY_FILE" 400
+check "old env file in the bind mount is gone"        test ! -e "$PAYRAM_DATA_DIR/payram.env"
+check "new env file is mode 0600"                     mode_is "$ENV_FILE" 600
+check "AES_KEY stays in the env file until the container saves the key (older image)" has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+check "PAYRAM_API_LISTEN passes through"              has_line "$ENV_FILE" "PAYRAM_API_LISTEN=0.0.0.0"
+check "PAYRAM_ALLOW_PRIVATE_WEBHOOK_TARGETS passes through" has_line "$ENV_FILE" "PAYRAM_ALLOW_PRIVATE_WEBHOOK_TARGETS=true"
+check "PAYRAM_GEO_LOOKUP_URL passes through"          has_line "$ENV_FILE" "PAYRAM_GEO_LOOKUP_URL=https://geo.example.test/lookup"
+check "the never-applied embedded POSTGRES_PASSWORD is dropped" lacks_text "$ENV_FILE" "POSTGRES_PASSWORD"
+check "embedded POSTGRES_* settings are dropped"      lacks_text "$ENV_FILE" "POSTGRES_HOST"
+check "unknown lines are not copied"                  lacks_text "$ENV_FILE" "EVIL_SETTING"
+check "the old file's contents were never executed"   test ! -e "$SANDBOX/pwned"
+check "output never shows the key or password"        bash -c "! grep -qE '$SECRET_KEY|S3cret' '$SANDBOX/out'"
+touch "$PAYRAM_DATA_DIR/keys/.install-key-in-file"
+check "next start (container saved the key) succeeds" run_provision
+check "…and AES_KEY leaves the env file"              lacks_text "$ENV_FILE" "AES_KEY"
+check "…and install.key is unchanged"                 test "$(cat "$KEY_FILE")" = "$SECRET_KEY"
+check "…and the settings are still there"             has_line "$ENV_FILE" "PAYRAM_API_LISTEN=0.0.0.0"
+
+new_sandbox
+write_legacy_env "db.example.test"
+KEY_FILE="$PAYRAM_DATA_DIR/keys/install.key"; ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+check "external-DB migration succeeds"                run_provision
+check "external DB host is kept"                      has_line "$ENV_FILE" "POSTGRES_HOST=db.example.test"
+check "external DB password is kept exactly"          has_line "$ENV_FILE" "POSTGRES_PASSWORD=$SECRET_DB_PASSWORD"
+
+new_sandbox
+write_legacy_env localhost
+mkdir -p "$PAYRAM_DATA_DIR/keys"; printf '%s' "$SECRET_KEY" > "$PAYRAM_DATA_DIR/keys/install.key"
+touch "$PAYRAM_DATA_DIR/keys/.install-key-in-file"
+check "migration when the container already saved the key" run_provision
+check "…AES_KEY is not added to the env file"         lacks_text "$PAYRAM_CONFIG_DIR/payram.env" "AES_KEY"
+
+new_sandbox
+printf 'AES_KEY=not valid!\n' > "$PAYRAM_DATA_DIR/payram.env"
+check "a malformed old key stops the start"           bash -c "! '$PROVISION' >/dev/null 2>&1"
+check "…and the old env file is left for you to fix"  test -f "$PAYRAM_DATA_DIR/payram.env"
+
+echo "# --get reads one value and nothing else"
+
+new_sandbox
+mkdir -p "$PAYRAM_CONFIG_DIR"
+printf 'POSTGRES_HOST=db.example.test\nPOSTGRES_PASSWORD="quoted pw"\n' > "$PAYRAM_CONFIG_DIR/payram.env"
+check "--get returns the value"                       test "$("$PROVISION" --get POSTGRES_HOST)" = "db.example.test"
+check "--get strips one pair of quotes"               test "$("$PROVISION" --get POSTGRES_PASSWORD)" = "quoted pw"
+check "--get of an unset name is empty and succeeds"  test "$("$PROVISION" --get PAYRAM_API_LISTEN)" = ""
+check "--get rejects a name that is not a variable"   bash -c "! '$PROVISION' --get 'A;B' >/dev/null 2>&1"
+check "--get without an env file is empty and succeeds" bash -c "PAYRAM_CONFIG_DIR='$SANDBOX/missing' '$PROVISION' --get X"
+
+echo "# Simulated docker run: no secret in ps-visible argv"
+
+# Runs the unit's real ExecStart line with docker stubbed, after the helper
+# provisioned the droplet; returns the argv docker received.
+simulate_docker_run() {
+  rm -f "$STUB_LOG_DIR/docker.argv"
+  local exec_line
+  exec_line="$(awk '/^ExecStart=/{sub(/^ExecStart=/,""); line=$0; while (line ~ /\\$/) {sub(/\\$/,"",line); getline nxt; line=line nxt} print line}' "$UNIT")"
+  exec_line="${exec_line//\/usr\/bin\/docker/docker}"
+  exec_line="${exec_line//\/etc\/payram/$PAYRAM_CONFIG_DIR}"
+  bash -c "$exec_line" >/dev/null 2>&1
+}
+
+new_sandbox
+run_provision --create
+KEY_VALUE="$(cat "$PAYRAM_DATA_DIR/keys/install.key")"
+check "docker run is invoked"                         simulate_docker_run
+check "new droplet: argv has no key"                  lacks_text "$STUB_LOG_DIR/docker.argv" "$KEY_VALUE"
+check "new droplet: argv has no AES_KEY"              lacks_text "$STUB_LOG_DIR/docker.argv" "AES_KEY"
+check "new droplet: argv names the root-only env file" has_line "$STUB_LOG_DIR/docker.argv" "$PAYRAM_CONFIG_DIR/payram.env"
+check "new droplet: argv publishes only port 80"      bash -c "grep -c -E '^[0-9]+:[0-9]+$' '$STUB_LOG_DIR/docker.argv' | grep -qx 1 && grep -qx '80:80' '$STUB_LOG_DIR/docker.argv'"
+
+new_sandbox
+write_legacy_env "db.example.test"
+run_provision
+check "migrated external-DB droplet: docker run is invoked" simulate_docker_run
+check "…argv has no key"                              lacks_text "$STUB_LOG_DIR/docker.argv" "$SECRET_KEY"
+check "…argv has no DB password"                      lacks_text "$STUB_LOG_DIR/docker.argv" "S3cret"
+check "…argv has no POSTGRES_PASSWORD"                lacks_text "$STUB_LOG_DIR/docker.argv" "POSTGRES_PASSWORD"
+
+echo "# payram-use-external-db keeps the password out of argv and the file root-only"
+
+new_sandbox
+run_provision --create
+rm -f "$STUB_LOG_DIR/systemctl.argv"
+check "switch to an external DB with --password-stdin" \
+  bash -c "printf '%s\n' '$SECRET_DB_PASSWORD' | '$BIN/payram-use-external-db' --host db.example.test --port 25060 --database payram --username doadmin --password-stdin --skip-check"
+ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+check "password with | & \\ is stored exactly as typed" has_line "$ENV_FILE" "POSTGRES_PASSWORD=$SECRET_DB_PASSWORD"
+check "env file is still mode 0600"                   mode_is "$ENV_FILE" 600
+check "service was restarted"                         grep -q 'restart payram.service' "$STUB_LOG_DIR/systemctl.argv"
+check "wait-for-db sees the external host and does not put the password in argv" bash -c "
+  rm -f '$STUB_LOG_DIR/pg_isready.argv'; '$BIN/payram-wait-for-db' 5 >/dev/null 2>&1
+  grep -qx 'db.example.test' '$STUB_LOG_DIR/pg_isready.argv' && ! grep -qF 'S3cret' '$STUB_LOG_DIR/pg_isready.argv'"
+check "--revert succeeds"                             "$BIN/payram-use-external-db" --revert
+check "--revert removes every POSTGRES_* line (embedded needs none)" bash -c "! grep -q '^POSTGRES_' '$ENV_FILE'"
+check "wait-for-db treats the embedded DB as nothing to wait for" "$BIN/payram-wait-for-db" 5
+
+echo "# Banners never print secrets"
+
+new_sandbox
+write_legacy_env "db.example.test"
+run_provision
+touch "$PAYRAM_DATA_DIR/keys/.install-key-in-file"
+run_provision
+"$REPO/files/etc/update-motd.d/99-image-readme" > "$SANDBOX/motd" 2>&1
+HOME="$SANDBOX" "$REPO/files/opt/payram/welcome.sh" > "$SANDBOX/welcome" 2>&1
+check "MOTD shows no key and no password"             bash -c "! grep -qE '$SECRET_KEY|S3cret' '$SANDBOX/motd'"
+check "welcome shows no key and no password"          bash -c "! grep -qE '$SECRET_KEY|S3cret' '$SANDBOX/welcome'"
+check "MOTD points at the root-only env file"         grep -qF "$PAYRAM_CONFIG_DIR/payram.env" "$SANDBOX/motd"
+check "MOTD never points at the old env file in the bind mount" bash -c "! grep -q '/root/payram/payram.env' '$SANDBOX/motd'"
+check "MOTD tells you to back up the keys folder"     grep -q '/root/payram/keys' "$SANDBOX/motd"
+check "welcome tells you to back up the keys folder"  grep -q 'keys' "$SANDBOX/welcome"
+check "welcome points at /etc/payram/payram.env"      grep -q '/etc/payram/payram.env' "$SANDBOX/welcome"
+
+echo "# First boot"
+
+check "first-boot never prints or echoes the key"     bash -c "! grep -nE 'echo.*(AES_KEY|install\\.key.*\\\$)' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"
+check "first-boot no longer generates a POSTGRES_PASSWORD" bash -c "! grep -q 'openssl rand' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"
+check "first-boot asks the helper to create the key (--create) exactly once" \
+  test "$(grep -c -- 'payram-provision-secrets --create' "$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh")" = 1
+
+echo
+echo "passed: $PASS, failed: $FAIL"
+[ "$FAIL" -eq 0 ]
