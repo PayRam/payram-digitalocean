@@ -323,6 +323,23 @@ ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
 check "first boot without a Managed DB succeeds"      first_boot "$SANDBOX/no-such-credentials"
 check "…writes no POSTGRES_* (embedded)"              bash -c "! grep -q '^POSTGRES_' '$ENV_FILE'"
 
+echo "# A failed key generation never leaves an empty or short install.key"
+
+fake_openssl() { # fake_openssl BODY
+  local dir
+  dir="$(mktemp -d "$WORK/openssl.XXXXXX")"
+  printf '#!/bin/sh\n%s\n' "$1" > "$dir/openssl"; chmod +x "$dir/openssl"
+  echo "$dir"
+}
+for body in 'exit 1' 'exit 0' 'echo abc123' 'echo zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' \
+            'echo aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999ab'; do
+  new_sandbox
+  bad_dir="$(fake_openssl "$body")"
+  check "--create refuses when openssl does '$body'" bash -c "! PATH='$bad_dir':\$PATH '$PROVISION' --create >/dev/null 2>&1"
+  check "…no install.key"                             test ! -e "$PAYRAM_DATA_DIR/keys/install.key"
+  check "…no empty file or temp file in the keys folder" test "$(find "$PAYRAM_DATA_DIR/keys" -type f 2>/dev/null | wc -l | tr -d ' ')" = 0
+done
+
 echo "# First boot"
 
 check "first-boot never prints or echoes the key"     bash -c "! grep -nE 'echo.*(AES_KEY|install\\.key.*\\\$)' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"
