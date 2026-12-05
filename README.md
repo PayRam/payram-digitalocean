@@ -63,10 +63,11 @@ a database dump somewhere off the droplet. Then, as root:
    image is 3.13 or later (an older or unknown image keeps it).
 
    These files run as root, so download them from a fixed commit, never from
-   a branch, and check their hashes before installing. Set `ref` to the commit
-   in the v3.13 release notes (the release notes also list the four sha256
-   hashes). While `ref` is the placeholder below, the download fails and
-   nothing is installed.
+   a branch, and check them against the `SHA256SUMS` block in the v3.13
+   release notes before installing. Set `ref` to the commit named there. While
+   `ref` is the placeholder below, the download fails and nothing is
+   installed. (The release owner makes the block with
+   `scripts/release-checksums.sh COMMIT`.)
 
    ```bash
    ref=PINNED_COMMIT_SHA   # from the v3.13 release notes; never main
@@ -76,15 +77,17 @@ a database dump somewhere off the droplet. Then, as root:
             usr/local/bin/payram-use-external-db etc/systemd/system/payram.service; do
      curl -fsSL "$base/$f" -o "$(basename "$f")" || { echo "download failed: $f"; break; }
    done
-   sha256sum payram-provision-secrets payram-wait-for-db payram-use-external-db payram.service
    ```
 
-   Compare the four hashes with the release notes. If any differs, stop and do
-   not install. If all match:
+   Save the `SHA256SUMS` block from the release notes in that folder (a file
+   with four lines, `<hash>  <name>`), then check and install in one go. If
+   any hash differs, or a file is missing, `sha256sum -c` fails and nothing
+   is installed:
 
    ```bash
-   install -m 0755 payram-provision-secrets payram-wait-for-db payram-use-external-db /usr/local/bin/
-   install -m 0644 payram.service /etc/systemd/system/payram.service
+   sha256sum -c SHA256SUMS && \
+   install -m 0755 payram-provision-secrets payram-wait-for-db payram-use-external-db /usr/local/bin/ && \
+   install -m 0644 payram.service /etc/systemd/system/payram.service && \
    systemctl daemon-reload && systemctl restart payram
    ```
 

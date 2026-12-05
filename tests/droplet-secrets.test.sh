@@ -463,12 +463,43 @@ for body in 'exit 1' 'exit 0' 'echo abc123' 'echo zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
   check "…no empty file or temp file in the keys folder" test "$(find "$PAYRAM_DATA_DIR/keys" -type f 2>/dev/null | wc -l | tr -d ' ')" = 0
 done
 
-echo "# README: the upgrade downloads are pinned and checked"
+echo "# README: the upgrade downloads are pinned and checked with sha256sum -c"
 
+CHECKSUMS="$REPO/scripts/release-checksums.sh"
+UPGRADE_FILES="payram-provision-secrets payram-wait-for-db payram-use-external-db payram.service"
 check "README does not download root scripts from the moving main branch" bash -c "! grep -E 'raw.githubusercontent.com/PayRam/payram-digitalocean/main' '$REPO/README.md'"
 # shellcheck disable=SC2016  # the literal text $ref is what we search for
 check "README downloads from a pinned \$ref"          grep -q 'raw.githubusercontent.com/PayRam/payram-digitalocean/\$ref/' "$REPO/README.md"
-check "README tells you to verify sha256 before installing" grep -q 'sha256sum' "$REPO/README.md"
+check "README verifies with sha256sum -c SHA256SUMS"   grep -q 'sha256sum -c SHA256SUMS' "$REPO/README.md"
+check "README does not leave the hashes to a comparison by eye" bash -c "! grep -qi 'compare the four hashes' '$REPO/README.md'"
+check "README installs only after the check passes"   bash -c "grep -q 'sha256sum -c SHA256SUMS.*&&' '$REPO/README.md' || grep -A3 'sha256sum -c SHA256SUMS' '$REPO/README.md' | grep -q '&&'"
+check "release-checksums.sh exists and is executable"  test -x "$CHECKSUMS"
+for f in $UPGRADE_FILES; do
+  check "README step 2 names $f"                       grep -q "$f" "$REPO/README.md"
+done
+if [ -x "$CHECKSUMS" ] && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+  head_sha="$(git -C "$REPO" rev-parse HEAD)"
+  sums_dir="$(mktemp -d "$WORK/sums.XXXXXX")"
+  "$CHECKSUMS" "$head_sha" > "$sums_dir/SHA256SUMS" 2>"$sums_dir/err"
+  check "release-checksums.sh prints exactly four lines for a commit" test "$(wc -l < "$sums_dir/SHA256SUMS" | tr -d ' ')" = 4
+  check "…each is 'sha256  name' for the four files" bash -c "
+    for f in $UPGRADE_FILES; do grep -Eq \"^[0-9a-f]{64}  \$f\\\$\" '$sums_dir/SHA256SUMS' || exit 1; done"
+  # The hashes are those of the committed files, so they match a download of that commit.
+  for f in $UPGRADE_FILES; do
+    case "$f" in payram.service) path=etc/systemd/system/payram.service ;; *) path="usr/local/bin/$f" ;; esac
+    git -C "$REPO" show "$head_sha:files/$path" > "$sums_dir/$f"
+  done
+  sum_check() { (cd "$sums_dir" && { sha256sum -c SHA256SUMS 2>/dev/null || shasum -a 256 -c SHA256SUMS; } >/dev/null 2>&1); }
+  check "sha256sum -c accepts files downloaded from that commit" sum_check
+  printf '\n# tampered\n' >> "$sums_dir/payram.service"
+  sum_check_fails() { ! sum_check; }
+  check "sha256sum -c rejects a changed file"           sum_check_fails
+  check "release-checksums.sh refuses an unknown commit and prints nothing" \
+    bash -c "out=\$('$CHECKSUMS' no-such-commit-0000 2>/dev/null); rc=\$?; [ \$rc -ne 0 ] && [ -z \"\$out\" ]"
+  check "release-checksums.sh reads the commit (git show), not the working tree" grep -q 'git .*show' "$CHECKSUMS"
+else
+  echo "skip - release-checksums.sh checks need a git checkout"
+fi
 
 echo "# First boot"
 
