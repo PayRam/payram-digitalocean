@@ -41,12 +41,28 @@ new_sandbox() {
   mkdir -p "$PAYRAM_DATA_DIR/db/postgres" "$PAYRAM_DATA_DIR/log/supervisord"
 }
 run_provision() { "$PROVISION" "$@" >"$SANDBOX/out" 2>&1; }
+with_image() { # with_image LABEL COMMAND...: run with the local image reporting LABEL
+  local label="$1"; shift
+  STUB_IMAGE_LABEL="$label" "$@"
+}
 
 # Stubs on PATH; each records what it was called with.
 STUBS="$WORK/stubs"
 mkdir -p "$STUBS"
 cat > "$STUBS/docker" <<'EOF'
 #!/usr/bin/env bash
+# `docker image inspect` (how the helper reads the image version label) answers
+# with $STUB_IMAGE_LABEL; every other call is recorded.
+if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
+  [ "${STUB_IMAGE_INSPECT_FAILS:-0}" = 1 ] && exit 1
+  if [ -e "$STUB_LOG_DIR/pulled-label" ]; then cat "$STUB_LOG_DIR/pulled-label"; else printf '%s\n' "${STUB_IMAGE_LABEL-}"; fi
+  exit 0
+fi
+# `docker pull` replaces the local image with one labelled $STUB_PULL_LABEL (when set).
+if [ "${1:-}" = pull ]; then
+  [ "${STUB_PULL_FAILS:-0}" = 1 ] && exit 1
+  [ -n "${STUB_PULL_LABEL:-}" ] && printf '%s\n' "$STUB_PULL_LABEL" > "$STUB_LOG_DIR/pulled-label"
+fi
 printf '%s\n' "$@" >> "$STUB_LOG_DIR/docker.argv"
 EOF
 cat > "$STUBS/systemctl" <<'EOF'
@@ -65,6 +81,7 @@ EOF
 chmod +x "$STUBS"/*
 export PATH="$STUBS:$BIN:$PATH"
 export STUB_LOG_DIR="$WORK/stub-logs"
+export STUB_IMAGE_LABEL=3.13.0   # the image the droplet runs; tests change it
 mkdir -p "$STUB_LOG_DIR"
 
 echo "# Static: the unit, image scripts and ufw rules"
@@ -162,7 +179,7 @@ new_sandbox
 write_legacy_env localhost
 touch "$PAYRAM_DATA_DIR/db/postgres/PG_VERSION"
 KEY_FILE="$PAYRAM_DATA_DIR/keys/install.key"; ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
-check "migration succeeds"                            run_provision
+check "migration (local image 3.12) succeeds"         with_image 3.12.0 run_provision
 check "install.key holds the old key"                 test "$(cat "$KEY_FILE")" = "$SECRET_KEY"
 check "install.key is mode 0400"                      mode_is "$KEY_FILE" 400
 check "old env file in the bind mount is gone"        test ! -e "$PAYRAM_DATA_DIR/payram.env"
@@ -181,6 +198,65 @@ check "next start (container saved the key) succeeds" run_provision
 check "…and AES_KEY leaves the env file"              lacks_text "$ENV_FILE" "AES_KEY"
 check "…and install.key is unchanged"                 test "$(cat "$KEY_FILE")" = "$SECRET_KEY"
 check "…and the settings are still there"             has_line "$ENV_FILE" "PAYRAM_API_LISTEN=0.0.0.0"
+
+echo "# The image decides whether AES_KEY stays in the environment, not the marker"
+
+prepare_saved_key() { # a droplet whose container has saved the key (marker present) and still has AES_KEY
+  new_sandbox
+  mkdir -p "$PAYRAM_DATA_DIR/keys" "$PAYRAM_CONFIG_DIR"
+  printf '%s' "$SECRET_KEY" > "$PAYRAM_DATA_DIR/keys/install.key"; chmod 0400 "$PAYRAM_DATA_DIR/keys/install.key"
+  touch "$PAYRAM_DATA_DIR/keys/.install-key-in-file"
+  printf 'PAYRAM_API_LISTEN=0.0.0.0\nAES_KEY=%s\n' "$SECRET_KEY" > "$PAYRAM_CONFIG_DIR/payram.env"
+  ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+}
+
+prepare_saved_key
+check "marker present, image 3.12: start succeeds"         with_image 3.12.0 run_provision
+check "marker present, image 3.12: AES_KEY stays"          has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+prepare_saved_key
+check "marker present, image label with arm64 suffix 3.12.0-arm64: AES_KEY stays" with_image 3.12.0-arm64 run_provision
+check "…still there"                                       has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+prepare_saved_key
+check "marker present, image version unknown (no label): AES_KEY stays" with_image "" run_provision
+check "…still there"                                       has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+prepare_saved_key
+check "marker present, docker cannot inspect the image: AES_KEY stays" env STUB_IMAGE_INSPECT_FAILS=1 "$PROVISION"
+check "…still there"                                       has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+prepare_saved_key
+check "marker present, image 3.13.0: start succeeds"       with_image 3.13.0 run_provision
+check "marker present, image 3.13.0: AES_KEY is dropped"   lacks_text "$ENV_FILE" "AES_KEY"
+check "…install.key is untouched"                          test "$(cat "$PAYRAM_DATA_DIR/keys/install.key")" = "$SECRET_KEY"
+prepare_saved_key
+check "marker present, image 3.14.1-arm64: AES_KEY is dropped" with_image 3.14.1-arm64 run_provision
+check "…dropped"                                           lacks_text "$ENV_FILE" "AES_KEY"
+prepare_saved_key
+check "marker present, image v4.0.0: AES_KEY is dropped"   with_image v4.0.0 run_provision
+check "…dropped"                                           lacks_text "$ENV_FILE" "AES_KEY"
+prepare_saved_key
+rm -f "$PAYRAM_DATA_DIR/keys/.install-key-in-file"
+check "no marker yet, image 3.13.0: start succeeds"        with_image 3.13.0 run_provision
+check "no marker yet: AES_KEY stays until the container saved the key" has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+
+# The documented way back below 3.13: the key is put back for an older image.
+prepare_saved_key
+with_image 3.13.0 run_provision
+check "3.13 start dropped AES_KEY"                         lacks_text "$ENV_FILE" "AES_KEY"
+check "rollback to image 3.12: start succeeds"             with_image 3.12.0 run_provision
+check "rollback to image 3.12: AES_KEY is back in the environment file" has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+check "rollback to image 3.12: output never shows the key" bash -c "! grep -qF '$SECRET_KEY' '$SANDBOX/out'"
+check "rollback to image 3.12: env file is still mode 0600" mode_is "$ENV_FILE" 600
+check "going forward to 3.13 again drops it"               with_image 3.13.0 run_provision
+check "…dropped again"                                     lacks_text "$ENV_FILE" "AES_KEY"
+
+# A new droplet whose local image is older than 3.13 (snapshot built early)
+# needs the key in its environment; one on 3.13 never carries it.
+new_sandbox
+check "new droplet, local image 3.12: --create succeeds"   with_image 3.12.0 run_provision --create
+check "new droplet, local image 3.12: AES_KEY is in the env (the image reads nothing else)" bash -c "grep -qx \"AES_KEY=\$(cat '$PAYRAM_DATA_DIR/keys/install.key')\" '$PAYRAM_CONFIG_DIR/payram.env'"
+new_sandbox
+check "new droplet, image 3.13: --create succeeds"         with_image 3.13.0 run_provision --create
+check "new droplet, image 3.13: no AES_KEY"                lacks_text "$PAYRAM_CONFIG_DIR/payram.env" "AES_KEY"
+check "the unit and the helper name the same image"        bash -c "grep -oE 'payramapp/payram:[a-z0-9.]+' '$UNIT' | tail -1 | grep -qxF \"\$(grep -oE 'payramapp/payram:[a-z0-9.]+' '$PROVISION' | head -1)\""
 
 new_sandbox
 write_legacy_env "db.example.test"
@@ -316,6 +392,28 @@ check "first boot with a header-only env file succeeds" first_boot "$SANDBOX/dba
 check "…still configures the Managed DB"              has_line "$ENV_FILE" "POSTGRES_HOST=managed.example.test"
 check "…keeps the setting already in the file"        has_line "$ENV_FILE" "PAYRAM_API_LISTEN=0.0.0.0"
 check "…and the file is still mode 0600"              mode_is "$ENV_FILE" 600
+
+# The image is pulled before the key is created, so the version that will run
+# decides whether AES_KEY is needed (a snapshot baked before 3.13 must not
+# force the key into the environment of a droplet that then runs 3.13).
+new_sandbox
+rm -f "$STUB_LOG_DIR/pulled-label"
+check "first boot, baked image 3.12 and pull gives 3.13, succeeds" env STUB_IMAGE_LABEL=3.12.0 STUB_PULL_LABEL=3.13.0 \
+  PAYRAM_FIRST_BOOT_LOG="$SANDBOX/first-boot.log" PAYRAM_DBAAS_CREDS="$SANDBOX/none" PAYRAM_BIN_DIR="$BIN" bash "$FIRST_BOOT"
+check "…the install key exists"                       test -s "$PAYRAM_DATA_DIR/keys/install.key"
+check "…and AES_KEY is not in the environment file (the image that runs reads the key file)" lacks_text "$PAYRAM_CONFIG_DIR/payram.env" "AES_KEY"
+rm -f "$STUB_LOG_DIR/pulled-label"
+
+new_sandbox
+check "first boot, pull gives 3.12, passes the key for it" env STUB_IMAGE_LABEL=3.12.0 STUB_PULL_LABEL=3.12.0 \
+  PAYRAM_FIRST_BOOT_LOG="$SANDBOX/first-boot.log" PAYRAM_DBAAS_CREDS="$SANDBOX/none" PAYRAM_BIN_DIR="$BIN" bash "$FIRST_BOOT"
+check "…AES_KEY is in the environment file"           grep -q '^AES_KEY=' "$PAYRAM_CONFIG_DIR/payram.env"
+rm -f "$STUB_LOG_DIR/pulled-label"
+
+new_sandbox
+check "first boot still makes the key and restarts when the pull fails (baked image)" env STUB_PULL_FAILS=1 \
+  PAYRAM_FIRST_BOOT_LOG="$SANDBOX/first-boot.log" PAYRAM_DBAAS_CREDS="$SANDBOX/none" PAYRAM_BIN_DIR="$BIN" bash "$FIRST_BOOT"
+check "…install key exists"                           test -s "$PAYRAM_DATA_DIR/keys/install.key"
 
 # No Managed DB: embedded, no POSTGRES_* at all.
 new_sandbox

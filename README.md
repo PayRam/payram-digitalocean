@@ -59,7 +59,8 @@ a database dump somewhere off the droplet. Then, as root:
    `ps`, `docker inspect` and the old env file inside `/root/payram`. It
    installs the new service file and helpers; on the next start the droplet
    moves `payram.env` to `/etc/payram/` (mode 0600), keeps only the settings
-   that apply, and drops `AES_KEY` once the container has saved the key.
+   that apply, and drops `AES_KEY` once the container has saved the key and the
+   image is 3.13 or later (an older or unknown image keeps it).
 
    These files run as root, so download them from a fixed commit, never from
    a branch, and check their hashes before installing. Set `ref` to the commit
@@ -89,11 +90,14 @@ a database dump somewhere off the droplet. Then, as root:
 
 3. **Back up the keys folder** as in the section above.
 
-Going back below v3.13 is not covered here: run
-`docker exec payram-mainnet /payram prepare-rollback` first, put the key back
-into the environment with
-`printf 'AES_KEY=%s\n' "$(cat /root/payram/keys/install.key)" >> /etc/payram/payram.env`,
-and start the older image.
+Going back below v3.13: run `docker exec payram-mainnet /payram prepare-rollback`
+first, then make the older image the one `payram.service` starts
+(`docker tag payramapp/payram:OLDER_VERSION payramapp/payram:latest`) and
+`systemctl restart payram`. The service reads the image's version label, sees
+it is older than 3.13 and puts `AES_KEY` back into `/etc/payram/payram.env`
+from `/root/payram/keys/install.key` by itself; going forward to 3.13 again
+removes it. Nothing here is decided by the marker file the container leaves in
+the keys folder.
 
 ## Close the database port on droplets created before this fix
 

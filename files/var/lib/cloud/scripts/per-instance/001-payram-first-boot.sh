@@ -59,14 +59,18 @@ POSTGRES_SSLMODE=require
 EOF
 fi
 
+# Pull first: the version of the image that will run decides whether the install
+# key must also be passed in the environment (an image older than 3.13 reads
+# nothing else). A failed pull is not fatal; the image baked into the snapshot
+# is used.
+echo "Pulling latest Payram image..."
+docker pull payramapp/payram:latest || echo "WARNING: could not pull payramapp/payram:latest; using the image already on this droplet."
+
 # Last step, on purpose: payram.service cannot start the container until the
 # install key exists (payram-provision-secrets refuses to start without one),
 # so the env file above is always complete by the time it can run.
 # --create makes a new install key; only first boot may do that.
 "$BIN_DIR/payram-provision-secrets" --create
-
-echo "Pulling latest Payram image..."
-docker pull payramapp/payram:latest
 
 echo "Starting payram.service..."
 systemctl restart payram.service
