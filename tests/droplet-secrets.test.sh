@@ -514,6 +514,14 @@ install_line="$(grep -n 'systemctl daemon-reload && systemctl restart payram' "$
 check "…it comes after the new service file is installed" test -n "$verify_line" -a "$verify_line" -gt "${install_line:-999999}"
 check "…and before the backup step"                    test -n "$verify_line" -a "$verify_line" -lt "${backup_line:-0}"
 
+echo "# README: no in-place rollback on droplets (owner decision 2026-12-05)"
+
+check "README does not tell droplets to run prepare-rollback" bash -c "! grep -q 'prepare-rollback' '$REPO/README.md'"
+check "README does not tell you to retag an older image"      bash -c "! grep -q 'OLDER_VERSION' '$REPO/README.md'"
+check "README says to take a droplet snapshot before upgrading" grep -qi 'droplet snapshot' "$REPO/README.md"
+check "README says there is no in-place way back below 3.13"  grep -q 'no in-place way back' "$REPO/README.md"
+check "README says not to restore the snapshot after payouts were sent" grep -q 'do NOT restore' "$REPO/README.md"
+
 echo "# First boot"
 
 check "first-boot never prints or echoes the key"     bash -c "! grep -nE 'echo.*(AES_KEY|install\\.key.*\\\$)' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"

@@ -39,7 +39,7 @@ API (8080) listens on loopback inside the container.
 
 ## Upgrading an existing droplet to v3.13
 
-Droplets do not pull new images by themselves. Before you start, copy
+Droplets do not pull new images by themselves. Before you start, take a droplet snapshot (see "Going back" below) and copy
 `/root/payram/payram.env` (it holds your install key until step 1 moves it) and
 a database dump somewhere off the droplet. Then, as root:
 
@@ -100,21 +100,25 @@ a database dump somewhere off the droplet. Then, as root:
    You should see `configureConnectionPool: pool configured` and no
    `Database connection failed` or `password authentication failed`. If the
    login failed, PayRam is not serving payments: stop here, do not delete
-   anything, and go back as described below until the cause is found. The
+   anything, and do not restore a snapshot if payouts were sent since (see "Going back" below), until the cause is found. The
    embedded database login is chosen by PayRam itself (the service file passes
    no `POSTGRES_*` settings for it), so this check is the proof the upgraded
    droplet can reach its database.
 
 4. **Back up the keys folder** as in the section above.
 
-Going back below v3.13: run `docker exec payram-mainnet /payram prepare-rollback`
-first, then make the older image the one `payram.service` starts
-(`docker tag payramapp/payram:OLDER_VERSION payramapp/payram:latest`) and
-`systemctl restart payram`. The service reads the image's version label, sees
-it is older than 3.13 and puts `AES_KEY` back into `/etc/payram/payram.env`
-from `/root/payram/keys/install.key` by itself; going forward to 3.13 again
-removes it. Nothing here is decided by the marker file the container leaves in
-the keys folder.
+### Going back
+
+There is no in-place way back below v3.13 on a droplet: the droplet image has
+no updater, and v3.13 changes how secrets are stored.
+
+- Before upgrading, take a droplet snapshot in the DigitalOcean control panel
+  and make sure no payout is pending.
+- If the upgrade fails within minutes of the snapshot and nothing was paid out
+  since, restoring the snapshot is the way back.
+- If payouts were sent after the snapshot, do NOT restore it: the database
+  would forget them and a payout could be sent twice. Fix forward, or ask for
+  help.
 
 ## Close the database port on droplets created before this fix
 
