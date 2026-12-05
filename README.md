@@ -61,12 +61,29 @@ a database dump somewhere off the droplet. Then, as root:
    moves `payram.env` to `/etc/payram/` (mode 0600), keeps only the settings
    that apply, and drops `AES_KEY` once the container has saved the key.
 
+   These files run as root, so download them from a fixed commit, never from
+   a branch, and check their hashes before installing. Set `ref` to the commit
+   in the v3.13 release notes (the release notes also list the four sha256
+   hashes). While `ref` is the placeholder below, the download fails and
+   nothing is installed.
+
    ```bash
-   base=https://raw.githubusercontent.com/PayRam/payram-digitalocean/main/files
-   for f in usr/local/bin/payram-provision-secrets usr/local/bin/payram-wait-for-db usr/local/bin/payram-use-external-db; do
-     curl -fsSL "$base/$f" -o "/$f" && chmod 0755 "/$f"
+   ref=PINNED_COMMIT_SHA   # from the v3.13 release notes; never main
+   base=https://raw.githubusercontent.com/PayRam/payram-digitalocean/$ref/files
+   dir=$(mktemp -d) && cd "$dir"
+   for f in usr/local/bin/payram-provision-secrets usr/local/bin/payram-wait-for-db \
+            usr/local/bin/payram-use-external-db etc/systemd/system/payram.service; do
+     curl -fsSL "$base/$f" -o "$(basename "$f")" || { echo "download failed: $f"; break; }
    done
-   curl -fsSL "$base/etc/systemd/system/payram.service" -o /etc/systemd/system/payram.service
+   sha256sum payram-provision-secrets payram-wait-for-db payram-use-external-db payram.service
+   ```
+
+   Compare the four hashes with the release notes. If any differs, stop and do
+   not install. If all match:
+
+   ```bash
+   install -m 0755 payram-provision-secrets payram-wait-for-db payram-use-external-db /usr/local/bin/
+   install -m 0644 payram.service /etc/systemd/system/payram.service
    systemctl daemon-reload && systemctl restart payram
    ```
 

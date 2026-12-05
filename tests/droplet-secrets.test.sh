@@ -340,6 +340,13 @@ for body in 'exit 1' 'exit 0' 'echo abc123' 'echo zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
   check "…no empty file or temp file in the keys folder" test "$(find "$PAYRAM_DATA_DIR/keys" -type f 2>/dev/null | wc -l | tr -d ' ')" = 0
 done
 
+echo "# README: the upgrade downloads are pinned and checked"
+
+check "README does not download root scripts from the moving main branch" bash -c "! grep -E 'raw.githubusercontent.com/PayRam/payram-digitalocean/main' '$REPO/README.md'"
+# shellcheck disable=SC2016  # the literal text $ref is what we search for
+check "README downloads from a pinned \$ref"          grep -q 'raw.githubusercontent.com/PayRam/payram-digitalocean/\$ref/' "$REPO/README.md"
+check "README tells you to verify sha256 before installing" grep -q 'sha256sum' "$REPO/README.md"
+
 echo "# First boot"
 
 check "first-boot never prints or echoes the key"     bash -c "! grep -nE 'echo.*(AES_KEY|install\\.key.*\\\$)' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"
