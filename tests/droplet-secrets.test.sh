@@ -505,9 +505,10 @@ fi
 echo "# README: verify the database login after the upgrade"
 
 check "README has a verify-after-upgrade step"         grep -q 'Verify the database login' "$REPO/README.md"
-check "…it reads the container logs"                   grep -q 'docker logs .*payram-mainnet' "$REPO/README.md"
-check "…it names the success line to look for"         grep -q 'pool configured' "$REPO/README.md"
-check "…it names the failure line that means stop"     grep -q 'Database connection failed' "$REPO/README.md"
+check "…it asks the health endpoint (the proof)"       grep -q 'curl -s http://localhost/api/v1/health' "$REPO/README.md"
+check "…it says to look for \"db\":\"ok\""             grep -qF '"db":"ok"' "$REPO/README.md"
+check "…it reads the container logs only as a hint"     grep -q 'docker logs .*payram-mainnet' "$REPO/README.md"
+check "…it says the logs alone prove nothing"           grep -qi 'logs alone' "$REPO/README.md"
 verify_line="$(grep -n 'Verify the database login' "$REPO/README.md" | head -1 | cut -d: -f1)"
 backup_line="$(grep -n 'Back up the keys folder\*\* as in the section' "$REPO/README.md" | head -1 | cut -d: -f1)"
 install_line="$(grep -n 'systemctl daemon-reload && systemctl restart payram' "$REPO/README.md" | head -1 | cut -d: -f1)"
