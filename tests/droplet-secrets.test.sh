@@ -94,6 +94,7 @@ check "unit has no EnvironmentFile (that file is read by systemd into argv)" lac
 check "unit reads the container env from /etc/payram/payram.env"       grep -q -- "--env-file /etc/payram/payram.env" "$UNIT"
 check "unit does not reference the old env file in the bind mount"      lacks_text "$UNIT" "/root/payram/payram.env"
 check "unit publishes port 80 only"                   test "$(grep -c -- '--publish' "$UNIT")" = 1
+check "unit sets no POSTGRES_* constants (core defaults the bundled database login)" lacks_text "$UNIT" "POSTGRES_"
 check "unit does not publish 5432"                    lacks_text "$UNIT" "5432"
 check "unit does not publish 8080"                    lacks_text "$UNIT" "8080"
 provision_line="$(grep -n 'payram-provision-secrets' "$UNIT" | head -1 | cut -d: -f1)"
@@ -500,6 +501,18 @@ if [ -x "$CHECKSUMS" ] && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; th
 else
   echo "skip - release-checksums.sh checks need a git checkout"
 fi
+
+echo "# README: verify the database login after the upgrade"
+
+check "README has a verify-after-upgrade step"         grep -q 'Verify the database login' "$REPO/README.md"
+check "…it reads the container logs"                   grep -q 'docker logs .*payram-mainnet' "$REPO/README.md"
+check "…it names the success line to look for"         grep -q 'pool configured' "$REPO/README.md"
+check "…it names the failure line that means stop"     grep -q 'Database connection failed' "$REPO/README.md"
+verify_line="$(grep -n 'Verify the database login' "$REPO/README.md" | head -1 | cut -d: -f1)"
+backup_line="$(grep -n 'Back up the keys folder\*\* as in the section' "$REPO/README.md" | head -1 | cut -d: -f1)"
+install_line="$(grep -n 'systemctl daemon-reload && systemctl restart payram' "$REPO/README.md" | head -1 | cut -d: -f1)"
+check "…it comes after the new service file is installed" test -n "$verify_line" -a "$verify_line" -gt "${install_line:-999999}"
+check "…and before the backup step"                    test -n "$verify_line" -a "$verify_line" -lt "${backup_line:-0}"
 
 echo "# First boot"
 

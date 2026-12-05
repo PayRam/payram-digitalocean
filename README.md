@@ -91,7 +91,21 @@ a database dump somewhere off the droplet. Then, as root:
    systemctl daemon-reload && systemctl restart payram
    ```
 
-3. **Back up the keys folder** as in the section above.
+3. **Verify the database login.** Give it a minute, then:
+
+   ```bash
+   docker logs --tail 500 payram-mainnet 2>&1 | grep -E 'pool configured|Database connection failed|password authentication failed'
+   ```
+
+   You should see `configureConnectionPool: pool configured` and no
+   `Database connection failed` or `password authentication failed`. If the
+   login failed, PayRam is not serving payments: stop here, do not delete
+   anything, and go back as described below until the cause is found. The
+   embedded database login is chosen by PayRam itself (the service file passes
+   no `POSTGRES_*` settings for it), so this check is the proof the upgraded
+   droplet can reach its database.
+
+4. **Back up the keys folder** as in the section above.
 
 Going back below v3.13: run `docker exec payram-mainnet /payram prepare-rollback`
 first, then make the older image the one `payram.service` starts
