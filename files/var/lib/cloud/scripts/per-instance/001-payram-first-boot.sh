@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-LOG=/var/log/payram-first-boot.log
+LOG="${PAYRAM_FIRST_BOOT_LOG:-/var/log/payram-first-boot.log}"
 exec > >(tee -a "$LOG") 2>&1
 
 echo "=== Payram first-boot $(date -u +%FT%TZ) ==="
@@ -10,7 +10,8 @@ echo "=== Payram first-boot $(date -u +%FT%TZ) ==="
 CONFIG_DIR="${PAYRAM_CONFIG_DIR:-/etc/payram}"
 ENV_FILE="$CONFIG_DIR/payram.env"
 WORKDIR="${PAYRAM_DATA_DIR:-/root/payram}"
-DBAAS_CREDS=/root/.digitalocean_dbaas_credentials
+DBAAS_CREDS="${PAYRAM_DBAAS_CREDS:-/root/.digitalocean_dbaas_credentials}"
+BIN_DIR="${PAYRAM_BIN_DIR:-/usr/local/bin}"
 
 mkdir -p "$WORKDIR" "$WORKDIR/log/supervisord" "$WORKDIR/db/postgres"
 install -d -m 0700 "$CONFIG_DIR"
@@ -37,10 +38,14 @@ fi
 # needs none: the container keeps its own random password in keys/db.password.
 # payram-provision-secrets writes the file for it and the install key
 # (keys/install.key); neither value is ever printed or passed on a command line.
+# A file that exists is not proof of configuration: an early start of
+# payram.service used to leave a header-only file here, and first boot then
+# skipped the Managed Database and ran the embedded one. Test for the setting.
 # shellcheck disable=SC2154  # db_* come from the sourced DO credentials file
-if [ "$USE_MANAGED_DB" -eq 1 ] && [ ! -f "$ENV_FILE" ] && [ ! -f "$WORKDIR/payram.env" ]; then
+if [ "$USE_MANAGED_DB" -eq 1 ] && [ ! -f "$WORKDIR/payram.env" ] \
+   && [ -z "$("$BIN_DIR/payram-provision-secrets" --get POSTGRES_HOST)" ]; then
   echo "Configuring Payram to use DO Managed Postgres at ${db_host}:${db_port}"
-  cat > "$ENV_FILE" <<EOF
+  cat >> "$ENV_FILE" <<EOF
 # Payram container environment — generated on first boot.
 # Postgres values came from DigitalOcean Managed Database (auto-provisioned).
 # Constants (network=mainnet, server=PRODUCTION, payments URL) are hardcoded
@@ -54,8 +59,11 @@ POSTGRES_SSLMODE=require
 EOF
 fi
 
+# Last step, on purpose: payram.service cannot start the container until the
+# install key exists (payram-provision-secrets refuses to start without one),
+# so the env file above is always complete by the time it can run.
 # --create makes a new install key; only first boot may do that.
-/usr/local/bin/payram-provision-secrets --create
+"$BIN_DIR/payram-provision-secrets" --create
 
 echo "Pulling latest Payram image..."
 docker pull payramapp/payram:latest

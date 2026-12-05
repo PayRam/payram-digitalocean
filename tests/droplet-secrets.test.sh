@@ -277,12 +277,58 @@ check "MOTD tells you to back up the keys folder"     grep -q '/root/payram/keys
 check "welcome tells you to back up the keys folder"  grep -q 'keys' "$SANDBOX/welcome"
 check "welcome points at /etc/payram/payram.env"      grep -q '/etc/payram/payram.env' "$SANDBOX/welcome"
 
+echo "# Order: payram.service may start before first boot; a Managed DB must still win"
+
+FIRST_BOOT="$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh"
+write_managed_db_credentials() {
+  cat > "$1" <<EOF
+db_host=managed.example.test
+db_port=25060
+db_database=defaultdb
+db_username=doadmin
+db_password=managed-pw-1
+EOF
+}
+first_boot() { # first_boot CREDENTIALS_FILE
+  PAYRAM_FIRST_BOOT_LOG="$SANDBOX/first-boot.log" PAYRAM_DBAAS_CREDS="$1" PAYRAM_BIN_DIR="$BIN" bash "$FIRST_BOOT" >"$SANDBOX/first-boot.out" 2>&1
+}
+
+new_sandbox
+ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+write_managed_db_credentials "$SANDBOX/dbaas"
+check "the unit's helper, run by systemd before first boot, fails (no key yet)" bash -c "! '$PROVISION' >/dev/null 2>&1"
+check "…and leaves no env file that first boot would mistake for finished config" test ! -e "$ENV_FILE"
+check "…and made no key"                              test ! -e "$PAYRAM_DATA_DIR/keys/install.key"
+check "first boot succeeds after that failed early start" first_boot "$SANDBOX/dbaas"
+check "Managed DB host is in the env file (never the embedded database)" has_line "$ENV_FILE" "POSTGRES_HOST=managed.example.test"
+check "Managed DB password is in the env file"        has_line "$ENV_FILE" "POSTGRES_PASSWORD=managed-pw-1"
+check "first boot made the install key"               test -s "$PAYRAM_DATA_DIR/keys/install.key"
+check "the unit's helper now succeeds and keeps the Managed DB" bash -c "'$PROVISION' >/dev/null 2>&1 && grep -qx 'POSTGRES_HOST=managed.example.test' '$ENV_FILE'"
+check "first boot did not print the DB password"      bash -c "! grep -q 'managed-pw-1' '$SANDBOX/first-boot.out' '$SANDBOX/first-boot.log'"
+
+# An env file without POSTGRES_HOST (what an early start used to leave behind)
+# must not make first boot skip the Managed DB.
+new_sandbox
+ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+mkdir -p "$PAYRAM_CONFIG_DIR"; printf '# header only\nPAYRAM_API_LISTEN=0.0.0.0\n' > "$ENV_FILE"
+write_managed_db_credentials "$SANDBOX/dbaas"
+check "first boot with a header-only env file succeeds" first_boot "$SANDBOX/dbaas"
+check "…still configures the Managed DB"              has_line "$ENV_FILE" "POSTGRES_HOST=managed.example.test"
+check "…keeps the setting already in the file"        has_line "$ENV_FILE" "PAYRAM_API_LISTEN=0.0.0.0"
+check "…and the file is still mode 0600"              mode_is "$ENV_FILE" 600
+
+# No Managed DB: embedded, no POSTGRES_* at all.
+new_sandbox
+ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+check "first boot without a Managed DB succeeds"      first_boot "$SANDBOX/no-such-credentials"
+check "…writes no POSTGRES_* (embedded)"              bash -c "! grep -q '^POSTGRES_' '$ENV_FILE'"
+
 echo "# First boot"
 
 check "first-boot never prints or echoes the key"     bash -c "! grep -nE 'echo.*(AES_KEY|install\\.key.*\\\$)' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"
 check "first-boot no longer generates a POSTGRES_PASSWORD" bash -c "! grep -q 'openssl rand' '$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh'"
 check "first-boot asks the helper to create the key (--create) exactly once" \
-  test "$(grep -c -- 'payram-provision-secrets --create' "$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh")" = 1
+  test "$(grep -c -- 'payram-provision-secrets" --create' "$REPO/files/var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh")" = 1
 
 echo
 echo "passed: $PASS, failed: $FAIL"
