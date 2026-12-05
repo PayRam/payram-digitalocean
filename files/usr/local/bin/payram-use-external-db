@@ -60,22 +60,11 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
-# set_var NAME VALUE: replaces NAME= in the env file (or appends it) without
-# putting VALUE through sed, so passwords with | & \ are stored as typed.
-# del_var NAME: removes NAME=. Both keep the file mode 0600.
-set_var() {
-  local tmp
-  tmp="$(mktemp "$(dirname "$ENV_FILE")/.payram.env.XXXXXX")"
-  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
-  printf '%s=%s\n' "$1" "$2" >> "$tmp"
-  mv -f "$tmp" "$ENV_FILE"
-}
-del_var() {
-  local tmp
-  tmp="$(mktemp "$(dirname "$ENV_FILE")/.payram.env.XXXXXX")"
-  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
-  mv -f "$tmp" "$ENV_FILE"
-}
+# payram-provision-secrets is the only writer of the env file: the value goes
+# over stdin (not argv), is stored as typed and the file stays 0600.
+PROVISION="${PAYRAM_BIN_DIR:-/usr/local/bin}/payram-provision-secrets"
+set_var() { printf '%s\n' "$2" | "$PROVISION" --set "$1"; }
+del_var() { "$PROVISION" --unset "$1"; }
 
 if [ "$REVERT" -eq 1 ]; then
   echo "Reverting to embedded Postgres..."

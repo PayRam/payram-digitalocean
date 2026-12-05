@@ -80,6 +80,7 @@ exit 1
 EOF
 chmod +x "$STUBS"/*
 export PATH="$STUBS:$BIN:$PATH"
+export PAYRAM_BIN_DIR="$BIN"   # where the scripts find payram-provision-secrets
 export STUB_LOG_DIR="$WORK/stub-logs"
 export STUB_IMAGE_LABEL=3.13.0   # the image the droplet runs; tests change it
 mkdir -p "$STUB_LOG_DIR"
@@ -317,6 +318,30 @@ check "migrated external-DB droplet: docker run is invoked" simulate_docker_run
 check "…argv has no key"                              lacks_text "$STUB_LOG_DIR/docker.argv" "$SECRET_KEY"
 check "…argv has no DB password"                      lacks_text "$STUB_LOG_DIR/docker.argv" "S3cret"
 check "…argv has no POSTGRES_PASSWORD"                lacks_text "$STUB_LOG_DIR/docker.argv" "POSTGRES_PASSWORD"
+
+echo "# The helper is the only writer of the env file: --set (value on stdin) and --unset"
+
+new_sandbox
+run_provision --create
+ENV_FILE="$PAYRAM_CONFIG_DIR/payram.env"
+check "--set adds a setting from stdin"               bash -c "printf '%s\n' 'first value' | '$PROVISION' --set PAYRAM_GEO_LOOKUP_URL"
+check "…it is in the file"                            has_line "$ENV_FILE" "PAYRAM_GEO_LOOKUP_URL=first value"
+check "--set replaces, never duplicates"              bash -c "printf '%s\n' '$SECRET_DB_PASSWORD' | '$PROVISION' --set PAYRAM_GEO_LOOKUP_URL"
+check "…a value with | & \\ is stored exactly"        has_line "$ENV_FILE" "PAYRAM_GEO_LOOKUP_URL=$SECRET_DB_PASSWORD"
+check "…exactly one line for the name"                test "$(grep -c '^PAYRAM_GEO_LOOKUP_URL=' "$ENV_FILE")" = 1
+check "…file is still mode 0600"                      mode_is "$ENV_FILE" 600
+check "--set leaves the other settings alone"         bash -c "grep -q 'optional settings' '$ENV_FILE' || grep -q '^#' '$ENV_FILE'"
+check "--set rejects a name that is not a variable"   bash -c "! printf 'x\n' | '$PROVISION' --set 'A;B' >/dev/null 2>&1"
+check "--set rejects an empty value"                  bash -c "! printf '\n' | '$PROVISION' --set PAYRAM_API_LISTEN >/dev/null 2>&1"
+check "--set rejects a value with a control character" bash -c "! printf 'a\001b\n' | '$PROVISION' --set PAYRAM_API_LISTEN >/dev/null 2>&1"
+check "…and wrote nothing for it"                      bash -c "! grep -q '^PAYRAM_API_LISTEN=' '$ENV_FILE'"
+check "--set without an env file fails"               bash -c "! printf 'x\n' | PAYRAM_CONFIG_DIR='$SANDBOX/missing' '$PROVISION' --set PAYRAM_API_LISTEN >/dev/null 2>&1"
+check "--set never prints the value"                  bash -c "printf '%s\n' '$SECRET_DB_PASSWORD' | '$PROVISION' --set POSTGRES_PASSWORD 2>&1 | grep -q 'S3cret'; [ \$? -ne 0 ]"
+check "--unset removes every line of that name"       bash -c "'$PROVISION' --unset POSTGRES_PASSWORD && ! grep -q '^POSTGRES_PASSWORD=' '$ENV_FILE'"
+check "--unset of a name that is not there succeeds"  "$PROVISION" --unset POSTGRES_PORT
+check "payram-use-external-db does not write the env file itself (no temp file, no >> to it)" \
+  bash -c "! grep -qE 'mktemp|>> *\"?\\\$(ENV_FILE|tmp)|grep -v' '$BIN/payram-use-external-db'"
+check "payram-use-external-db hands every setting to the helper" bash -c "grep -q 'payram-provision-secrets' '$BIN/payram-use-external-db'"
 
 echo "# payram-use-external-db keeps the password out of argv and the file root-only"
 
