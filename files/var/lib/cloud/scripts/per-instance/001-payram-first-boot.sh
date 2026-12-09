@@ -60,7 +60,7 @@ EOF
 fi
 
 # Pull first: the version of the image that will run decides whether the install
-# key must also be passed in the environment (an image older than 3.13 reads
+# key must also be passed in the environment (an image older than 3.14 reads
 # nothing else). A failed pull is not fatal; the image baked into the snapshot
 # is used.
 echo "Pulling latest Payram image..."

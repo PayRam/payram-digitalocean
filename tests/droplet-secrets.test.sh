@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pins how the droplet handles secrets (v3.13 security plan F1, F10, W7):
+# Pins how the droplet handles secrets (security release 3.14.0 plan F1, F10, W7):
 #   - the install key is a root-only file, never in `docker run` argv, the journal or a banner
 #   - the container environment is /etc/payram/payram.env (0600), outside the bind mount
 #   - droplets that still carry the old env file keep working and are migrated once
@@ -82,7 +82,7 @@ chmod +x "$STUBS"/*
 export PATH="$STUBS:$BIN:$PATH"
 export PAYRAM_BIN_DIR="$BIN"   # where the scripts find payram-provision-secrets
 export STUB_LOG_DIR="$WORK/stub-logs"
-export STUB_IMAGE_LABEL=3.13.0   # the image the droplet runs; tests change it
+export STUB_IMAGE_LABEL=3.14.0   # the image the droplet runs; tests change it
 mkdir -p "$STUB_LOG_DIR"
 
 echo "# Static: the unit, image scripts and ufw rules"
@@ -225,8 +225,8 @@ prepare_saved_key
 check "marker present, docker cannot inspect the image: AES_KEY stays" env STUB_IMAGE_INSPECT_FAILS=1 "$PROVISION"
 check "…still there"                                       has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
 prepare_saved_key
-check "marker present, image 3.13.0: start succeeds"       with_image 3.13.0 run_provision
-check "marker present, image 3.13.0: AES_KEY is dropped"   lacks_text "$ENV_FILE" "AES_KEY"
+check "marker present, image 3.14.0: start succeeds"       with_image 3.14.0 run_provision
+check "marker present, image 3.14.0: AES_KEY is dropped"   lacks_text "$ENV_FILE" "AES_KEY"
 check "…install.key is untouched"                          test "$(cat "$PAYRAM_DATA_DIR/keys/install.key")" = "$SECRET_KEY"
 prepare_saved_key
 check "marker present, image 3.14.1-arm64: AES_KEY is dropped" with_image 3.14.1-arm64 run_provision
@@ -236,28 +236,51 @@ check "marker present, image v4.0.0: AES_KEY is dropped"   with_image v4.0.0 run
 check "…dropped"                                           lacks_text "$ENV_FILE" "AES_KEY"
 prepare_saved_key
 rm -f "$PAYRAM_DATA_DIR/keys/.install-key-in-file"
-check "no marker yet, image 3.13.0: start succeeds"        with_image 3.13.0 run_provision
+check "no marker yet, image 3.14.0: start succeeds"        with_image 3.14.0 run_provision
 check "no marker yet: AES_KEY stays until the container saved the key" has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
 
-# The documented way back below 3.13: the key is put back for an older image.
+# The Smart Bridge hotfix is 3.13.x: it has NONE of the security release (no
+# keys/install.key), so it must always keep AES_KEY, marker or not.
+for old_line in 3.13.0 3.13.2 v3.13.0 3.13.0-arm64 3.9.0 2.99.0; do
+  prepare_saved_key
+  check "marker present, image $old_line (before the security release): start succeeds" with_image "$old_line" run_provision
+  check "marker present, image $old_line: AES_KEY stays" has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+done
 prepare_saved_key
-with_image 3.13.0 run_provision
-check "3.13 start dropped AES_KEY"                         lacks_text "$ENV_FILE" "AES_KEY"
+printf 'PAYRAM_API_LISTEN=0.0.0.0\n' > "$ENV_FILE"
+check "image 3.13.0, key file but no AES_KEY in the env: AES_KEY is put back" with_image 3.13.0 run_provision
+check "…put back from install.key"                       has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
+prepare_saved_key
+check "marker present, image 3.14.0 exactly: AES_KEY is dropped (the first security image)" with_image 3.14.0 run_provision
+check "…dropped"                                          lacks_text "$ENV_FILE" "AES_KEY"
+prepare_saved_key
+check "marker present, image 3.14.0-rc1: treated as 3.14.0, dropped" with_image 3.14.0-rc1 run_provision
+check "…dropped"                                          lacks_text "$ENV_FILE" "AES_KEY"
+new_sandbox
+check "new droplet, local image 3.13.0: --create succeeds" with_image 3.13.0 run_provision --create
+check "new droplet, local image 3.13.0: AES_KEY is in the env (the hotfix image reads nothing else)" bash -c "grep -qx \"AES_KEY=\$(cat '$PAYRAM_DATA_DIR/keys/install.key')\" '$PAYRAM_CONFIG_DIR/payram.env'"
+check "the helper names one security release constant"    grep -q '^SECURITY_RELEASE_VERSION="3.14.0"' "$PROVISION"
+check "the helper has no hard-coded 3.13 minor gate left" bash -c "! grep -qE -- '-ge 13|-eq 3 \\]' '$PROVISION'"
+
+# The documented way back below 3.14: the key is put back for an older image.
+prepare_saved_key
+with_image 3.14.0 run_provision
+check "3.14 start dropped AES_KEY"                         lacks_text "$ENV_FILE" "AES_KEY"
 check "rollback to image 3.12: start succeeds"             with_image 3.12.0 run_provision
 check "rollback to image 3.12: AES_KEY is back in the environment file" has_line "$ENV_FILE" "AES_KEY=$SECRET_KEY"
 check "rollback to image 3.12: output never shows the key" bash -c "! grep -qF '$SECRET_KEY' '$SANDBOX/out'"
 check "rollback to image 3.12: env file is still mode 0600" mode_is "$ENV_FILE" 600
-check "going forward to 3.13 again drops it"               with_image 3.13.0 run_provision
+check "going forward to 3.14 again drops it"               with_image 3.14.0 run_provision
 check "…dropped again"                                     lacks_text "$ENV_FILE" "AES_KEY"
 
-# A new droplet whose local image is older than 3.13 (snapshot built early)
-# needs the key in its environment; one on 3.13 never carries it.
+# A new droplet whose local image is older than 3.14 (snapshot built early)
+# needs the key in its environment; one on 3.14 never carries it.
 new_sandbox
 check "new droplet, local image 3.12: --create succeeds"   with_image 3.12.0 run_provision --create
 check "new droplet, local image 3.12: AES_KEY is in the env (the image reads nothing else)" bash -c "grep -qx \"AES_KEY=\$(cat '$PAYRAM_DATA_DIR/keys/install.key')\" '$PAYRAM_CONFIG_DIR/payram.env'"
 new_sandbox
-check "new droplet, image 3.13: --create succeeds"         with_image 3.13.0 run_provision --create
-check "new droplet, image 3.13: no AES_KEY"                lacks_text "$PAYRAM_CONFIG_DIR/payram.env" "AES_KEY"
+check "new droplet, image 3.14: --create succeeds"         with_image 3.14.0 run_provision --create
+check "new droplet, image 3.14: no AES_KEY"                lacks_text "$PAYRAM_CONFIG_DIR/payram.env" "AES_KEY"
 check "the unit and the helper name the same image"        bash -c "grep -oE 'payramapp/payram:[a-z0-9.]+' '$UNIT' | tail -1 | grep -qxF \"\$(grep -oE 'payramapp/payram:[a-z0-9.]+' '$PROVISION' | head -1)\""
 
 new_sandbox
@@ -420,11 +443,11 @@ check "…keeps the setting already in the file"        has_line "$ENV_FILE" "PA
 check "…and the file is still mode 0600"              mode_is "$ENV_FILE" 600
 
 # The image is pulled before the key is created, so the version that will run
-# decides whether AES_KEY is needed (a snapshot baked before 3.13 must not
-# force the key into the environment of a droplet that then runs 3.13).
+# decides whether AES_KEY is needed (a snapshot baked before 3.14 must not
+# force the key into the environment of a droplet that then runs 3.14).
 new_sandbox
 rm -f "$STUB_LOG_DIR/pulled-label"
-check "first boot, baked image 3.12 and pull gives 3.13, succeeds" env STUB_IMAGE_LABEL=3.12.0 STUB_PULL_LABEL=3.13.0 \
+check "first boot, baked image 3.12 and pull gives 3.14, succeeds" env STUB_IMAGE_LABEL=3.12.0 STUB_PULL_LABEL=3.14.0 \
   PAYRAM_FIRST_BOOT_LOG="$SANDBOX/first-boot.log" PAYRAM_DBAAS_CREDS="$SANDBOX/none" PAYRAM_BIN_DIR="$BIN" bash "$FIRST_BOOT"
 check "…the install key exists"                       test -s "$PAYRAM_DATA_DIR/keys/install.key"
 check "…and AES_KEY is not in the environment file (the image that runs reads the key file)" lacks_text "$PAYRAM_CONFIG_DIR/payram.env" "AES_KEY"
@@ -520,7 +543,7 @@ echo "# README: no in-place rollback on droplets (owner decision 2026-12-05)"
 check "README does not tell droplets to run prepare-rollback" bash -c "! grep -q 'prepare-rollback' '$REPO/README.md'"
 check "README does not tell you to retag an older image"      bash -c "! grep -q 'OLDER_VERSION' '$REPO/README.md'"
 check "README says to take a droplet snapshot before upgrading" grep -qi 'droplet snapshot' "$REPO/README.md"
-check "README says there is no in-place way back below 3.13"  grep -q 'no in-place way back' "$REPO/README.md"
+check "README says there is no in-place way back below 3.14"  grep -q 'no in-place way back' "$REPO/README.md"
 check "README says not to restore the snapshot after payouts were sent" grep -q 'do NOT restore' "$REPO/README.md"
 
 echo "# First boot"

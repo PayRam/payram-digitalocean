@@ -37,7 +37,7 @@ when set: `PAYRAM_API_LISTEN`, `PAYRAM_ALLOW_PRIVATE_WEBHOOK_TARGETS`,
 Only ports 22 and 80 are open. The database (5432) is never published, and the
 API (8080) listens on loopback inside the container.
 
-## Upgrading an existing droplet to v3.13
+## Upgrading an existing droplet to v3.14
 
 Droplets do not pull new images by themselves. Before you start, take a droplet snapshot (see "Going back" below) and copy
 `/root/payram/payram.env` (it holds your install key until step 1 moves it) and
@@ -60,17 +60,17 @@ a database dump somewhere off the droplet. Then, as root:
    installs the new service file and helpers; on the next start the droplet
    moves `payram.env` to `/etc/payram/` (mode 0600), keeps only the settings
    that apply, and drops `AES_KEY` once the container has saved the key and the
-   image is 3.13 or later (an older or unknown image keeps it).
+   image is 3.14.0 or later (an older or unknown image keeps it).
 
    These files run as root, so download them from a fixed commit, never from
-   a branch, and check them against the `SHA256SUMS` block in the v3.13
+   a branch, and check them against the `SHA256SUMS` block in the v3.14
    release notes before installing. Set `ref` to the commit named there. While
    `ref` is the placeholder below, the download fails and nothing is
    installed. (The release owner makes the block with
    `scripts/release-checksums.sh COMMIT`.)
 
    ```bash
-   ref=PINNED_COMMIT_SHA   # from the v3.13 release notes; never main
+   ref=PINNED_COMMIT_SHA   # from the v3.14 release notes; never main
    base=https://raw.githubusercontent.com/PayRam/payram-digitalocean/$ref/files
    dir=$(mktemp -d) && cd "$dir"
    for f in usr/local/bin/payram-provision-secrets usr/local/bin/payram-wait-for-db \
@@ -120,8 +120,8 @@ a database dump somewhere off the droplet. Then, as root:
 
 ### Going back
 
-There is no in-place way back below v3.13 on a droplet: the droplet image has
-no updater, and v3.13 changes how secrets are stored.
+There is no in-place way back below v3.14 on a droplet: the droplet image has
+no updater, and v3.14 changes how secrets are stored.
 
 - Before upgrading, take a droplet snapshot in the DigitalOcean control panel
   and make sure no payout is pending.
