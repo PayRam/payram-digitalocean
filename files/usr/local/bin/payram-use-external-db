@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
-ENV_FILE=/root/payram/payram.env
+ENV_FILE="${PAYRAM_CONFIG_DIR:-/etc/payram}/payram.env"
 
 usage() {
   cat <<EOF
@@ -9,13 +10,16 @@ Switch Payram to an external Postgres (e.g. DigitalOcean Managed Database).
 
 Usage:
   payram-use-external-db --host HOST --port PORT --database DB \\
-                         --username USER --password PASS [--sslmode MODE]
+                         --username USER --password-stdin [--sslmode MODE] < password-file
+
+  (--password PASS also works, but PASS is then visible to every user in the process list.)
 
   payram-use-external-db --revert     # switch back to embedded Postgres
 
 Options:
   --sslmode      prefer | require | disable   (default: require)
   --skip-check   skip pre-flight DB connectivity/credential validation
+  --password-stdin  read the password from standard input (not in the process list)
   --revert       restore embedded Postgres (localhost) settings
   -h, --help     show this message
 
@@ -42,6 +46,7 @@ while [ $# -gt 0 ]; do
     --database) DB="$2"; shift 2;;
     --username) USER="$2"; shift 2;;
     --password) PASS="$2"; shift 2;;
+    --password-stdin) IFS= read -r PASS || true; shift;;
     --sslmode) SSLMODE="$2"; shift 2;;
     --skip-check) SKIP_CHECK=1; shift;;
     --revert) REVERT=1; shift;;
@@ -55,23 +60,19 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
-set_var() {
-  local key="$1" val="$2"
-  if grep -q "^${key}=" "$ENV_FILE"; then
-    sed -i "s|^${key}=.*|${key}=${val}|" "$ENV_FILE"
-  else
-    echo "${key}=${val}" >> "$ENV_FILE"
-  fi
-}
+# payram-provision-secrets is the only writer of the env file: the value goes
+# over stdin (not argv), is stored as typed and the file stays 0600.
+PROVISION="${PAYRAM_BIN_DIR:-/usr/local/bin}/payram-provision-secrets"
+set_var() { printf '%s\n' "$2" | "$PROVISION" --set "$1"; }
+del_var() { "$PROVISION" --unset "$1"; }
 
 if [ "$REVERT" -eq 1 ]; then
   echo "Reverting to embedded Postgres..."
-  set_var POSTGRES_HOST localhost
-  set_var POSTGRES_PORT 5432
-  set_var POSTGRES_DATABASE payram
-  set_var POSTGRES_USERNAME payram
-  set_var POSTGRES_SSLMODE prefer
-  echo "Note: POSTGRES_PASSWORD left unchanged. Edit $ENV_FILE to reset it."
+  # The embedded database needs no POSTGRES_* values: the container keeps its
+  # own password in keys/db.password.
+  for name in POSTGRES_HOST POSTGRES_PORT POSTGRES_DATABASE POSTGRES_USERNAME POSTGRES_PASSWORD POSTGRES_SSLMODE; do
+    del_var "$name"
+  done
   systemctl restart payram.service
   echo "Done. Check 'payram-status' in ~30s."
   exit 0
