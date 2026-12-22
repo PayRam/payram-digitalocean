@@ -14,6 +14,10 @@ DBAAS_CREDS="${PAYRAM_DBAAS_CREDS:-/root/.digitalocean_dbaas_credentials}"
 DATABASE_WAIT_SECONDS="${DATABASE_WAIT_SECONDS:-1800}"
 RETRY_SECONDS="${RETRY_SECONDS:-60}"
 
+# A droplet made from a snapshot of a merchant's own: PayRam and its data are here
+# already, and Docker starts it. Updating it is the merchant's decision.
+if tail -n 1 "$LOG" 2>/dev/null | grep -q 'first boot complete'; then exit 0; fi
+
 install -m 0600 /dev/null "$LOG"
 exec > >(tee -a "$LOG") 2>&1
 echo "=== PayRam first boot $(date -u +%FT%TZ) ==="
@@ -55,17 +59,19 @@ else
   echo "Using PayRam's built-in database."
 fi
 
+# What counts is what runs: PayRam, and the updater behind the Update button.
+installed() {
+  [ "$(docker inspect --type container --format '{{.State.Running}}' payram 2>/dev/null)" = true ] \
+    && systemctl is-active --quiet payram-updater
+}
+
 # Docker Hub or the network can fail for a moment, and nobody is here to retry.
 # After a first try that got as far as saving the settings, --update does the rest.
 CONFIG="${PAYRAM_CONFIG:-/root/.payraminfo/config.env}"
 for attempt in 1 2 3 4 5; do
   if [ -f "$CONFIG" ]; then action=--update; else action=--mainnet; fi
   bash "$setup" "$action" --unattended </dev/null || true
-  # What counts is what runs: PayRam, and the updater behind the Update button.
-  if [ "$(docker inspect --type container --format '{{.State.Running}}' payram 2>/dev/null)" = true ] \
-     && systemctl is-active --quiet payram-updater; then
-    exit 0
-  fi
+  if installed; then exit 0; fi
   echo "WARNING: installing PayRam did not finish (attempt $attempt of 5)."
   [ "$attempt" -eq 5 ] || sleep "$RETRY_SECONDS"
 done

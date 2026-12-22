@@ -52,6 +52,11 @@ new_box; FAILS=9 first_boot
 check "it gives up after five" test "$(cat "$box/tries")" = 5
 check "and says it failed" says "first boot failed"
 check "with an exit code" test "$code" != 0
+new_box; first_boot; rm "$box/tries" "$box/container"   # its snapshot, booting: PayRam is not up yet
+first_boot
+check "a droplet made from a snapshot is left as it is" test ! -e "$box/tries"
+check "and that is a success" test "$code" = 0
+
 new_box; FAILS=1 LEAVES="config.env" first_boot
 check "settings saved but PayRam not started: --update goes on" says "newest installer: --update --unattended"
 check "and ends well" test "$code" = 0
