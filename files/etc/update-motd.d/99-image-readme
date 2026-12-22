@@ -1,42 +1,26 @@
 #!/usr/bin/env bash
-ENV_FILE="${PAYRAM_CONFIG_DIR:-/etc/payram}/payram.env"
-IPV4="$(curl -s --max-time 2 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address || echo "<your-droplet-ip>")"
+ipv4="$(curl -s --max-time 2 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address || echo "<your-droplet-ip>")"
+status="$(docker inspect --type container --format '{{.State.Status}}' payram 2>/dev/null || true)"
 
-cat <<'BANNER'
-========================================================================
-  Payram — DigitalOcean 1-Click App
-========================================================================
-BANNER
+updates="the Update button in the dashboard"
+systemctl is-active --quiet payram-updater || updates="the updater is not running. Install it: bash <(curl -fsSL https://payram.com/setup_payram.sh) --update"
 
-if [ -f "$ENV_FILE" ]; then
-  # Read as plain text through the one owner of the env file; never printed or sourced.
-  POSTGRES_HOST="$(payram-provision-secrets --get POSTGRES_HOST)"
-  if [ -z "${POSTGRES_HOST}" ] || [ "${POSTGRES_HOST}" = "localhost" ] || [ "${POSTGRES_HOST}" = "127.0.0.1" ]; then
-    DB_ACCESS="inside the container only (docker exec -it -u postgres payram-mainnet psql payram)"
-    DB_LINE="embedded, inside the container (its password is in /root/payram/keys, never shown)"
-  else
-    DB_ACCESS="external database at ${POSTGRES_HOST}"
-    DB_LINE="external at ${POSTGRES_HOST}, credentials in ${ENV_FILE}"
-  fi
-  cat <<EOF
-  Status:           $(systemctl is-active payram.service 2>/dev/null || echo unknown)
-
-  Frontend (UI):    http://${IPV4}        (port 80)
-
-  Postgres:         ${DB_LINE}
-  Postgres access:  ${DB_ACCESS}
-
-  Config file:      ${ENV_FILE}   (root-only)
-  Data dir:         /root/payram
-  Back up:          /root/payram/keys together with the database
-  Logs:             payram-logs        (tail container logs)
-  Status:           payram-status      (health check)
-  External DB:      payram-use-external-db --help
-
-  Docs:             https://docs.payram.com
-========================================================================
-EOF
+echo "========================================================================"
+echo "  PayRam: DigitalOcean 1-Click App"
+echo "========================================================================"
+if [ -n "$status" ]; then
+  cat <<TEXT
+  Status:      $status
+  Dashboard:   http://$ipv4
+  Data:        /root/.payram-core   (back up its keys folder with the database)
+  Updates:     $updates
+  Logs:        docker logs -f --tail 200 payram
+  Docs:        https://docs.payram.com
+TEXT
+elif tail -n 1 /var/log/payram-first-boot.log 2>/dev/null | grep -q 'first boot failed'; then
+  echo "  PayRam could not be installed. Why: tail -n 40 /var/log/payram-first-boot.log"
+  echo "  Try again:  /var/lib/cloud/scripts/per-instance/001-payram-first-boot.sh"
 else
-  echo "  First-boot still in progress. Run: tail -f /var/log/payram-first-boot.log"
-  echo "========================================================================"
+  echo "  PayRam is being installed. Follow it: tail -f /var/log/payram-first-boot.log"
 fi
+echo "========================================================================"

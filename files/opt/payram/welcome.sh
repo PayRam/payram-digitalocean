@@ -1,49 +1,30 @@
 #!/usr/bin/env bash
-# Plain text through the one owner of the env file; never sourced or printed.
-POSTGRES_HOST="$(payram-provision-secrets --get POSTGRES_HOST || true)"
+cat <<'TEXT'
 
-cat <<'EOF'
+Welcome to PayRam on DigitalOcean!
 
-Welcome to Payram on DigitalOcean!
+This is a normal PayRam install, so everything at https://docs.payram.com
+applies to it.
 
-Quick commands:
-  payram-status              - check service health
-  payram-logs                - tail Payram container logs
-  payram-use-external-db     - switch to an external Postgres (DO Managed DB, etc.)
-  systemctl restart payram   - restart Payram
+  docker ps                      is PayRam running?
+  docker logs -f --tail 200 payram
+  docker restart payram
 
-EOF
+Update PayRam from its dashboard: the Update button backs up the database
+first and goes back if the new version does not start.
 
-# The embedded Postgres is only reachable inside the container; a Managed
-# Database is backed up by DigitalOcean.
-if [ -z "${POSTGRES_HOST}" ] || [ "${POSTGRES_HOST}" = "localhost" ] || [ "${POSTGRES_HOST}" = "127.0.0.1" ]; then
-  cat <<'EOF'
-The embedded Postgres is reachable only from inside the Payram container.
-Back up BOTH the database and the keys folder (the install key opens every
-stored secret; the database is unreadable without it). Keep the two backups
-off this droplet:
-  docker exec -u postgres payram-mainnet pg_dump payram > payram-backup.sql
-  (umask 077; tar -czf payram-keys.tgz -C /root/payram keys)
+Add a domain with HTTPS, or see all options:
+  bash <(curl -fsSL https://payram.com/setup_payram.sh)
 
-EOF
-else
-  cat <<EOF
-Payram uses your external Postgres at ${POSTGRES_HOST}. Back it up with your
-database provider's backups (DigitalOcean: Databases → your cluster → Backups).
-Also back up the keys folder; without the install key the database is unreadable:
-  (umask 077; tar -czf payram-keys.tgz -C /root/payram keys)
+Back up the keys folder together with the database, and keep both off this
+droplet. The database cannot be read without the keys:
+  (umask 077; tar -czf payram-keys.tgz -C /root/.payram-core keys)
+  docker exec -u postgres payram pg_dump -d payram > payram-backup.sql
+(A Managed Database is backed up by DigitalOcean.)
 
-EOF
-fi
-
-cat <<'EOF'
-Config file, root-only (edit then `systemctl restart payram`):
-  /etc/payram/payram.env
-
-Docs: https://docs.payram.com
 Support: https://payram.com/support
 
-EOF
+TEXT
 
-# Self-remove from .bashrc so this only runs once.
+# Shown once: take this script out of .bashrc.
 sed -i '/\/opt\/payram\/welcome.sh/d' /root/.bashrc 2>/dev/null || true
