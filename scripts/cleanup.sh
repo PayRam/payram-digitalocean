@@ -3,22 +3,14 @@ set -euo pipefail
 
 echo "[payram-build] Running DigitalOcean-required cleanup..."
 
-# --- Stop & remove the Payram container that ran during the build (if any).
-#     The image stays cached so user droplets boot fast; only runtime state goes.
-if command -v docker >/dev/null 2>&1; then
-  systemctl stop payram.service 2>/dev/null || true
-  docker stop payram-mainnet 2>/dev/null || true
-  docker rm payram-mainnet 2>/dev/null || true
-fi
-
-# --- Wipe build-time Payram state so user droplets generate fresh secrets.
-# The install key, DB password and env file must never ship in a snapshot.
-rm -rf /root/payram/payram.env /root/payram/keys /etc/payram
-rm -rf /root/payram/db/postgres/*
-rm -rf /root/payram/log/supervisord/*
-# Recreate empty data dirs (first-boot script also does this, belt-and-suspenders).
-mkdir -p /root/payram /root/payram/db/postgres /root/payram/log/supervisord
-chmod 700 /root/payram
+# --- PayRam is installed on each droplet's first boot, never during the build:
+#     its keys must be made there. Only the downloaded Docker image is kept.
+for leftover in /root/.payraminfo /root/.payram-core /etc/payram /var/lib/payram-updater; do
+  if [ -e "$leftover" ]; then
+    echo "[payram-build] $leftover exists: PayRam must not be installed in the snapshot." >&2
+    exit 1
+  fi
+done
 
 # --- Remove DO droplet-agent (validator FAIL fix).
 apt-get purge -y droplet-agent || true
